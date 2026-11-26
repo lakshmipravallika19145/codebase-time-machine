@@ -21,13 +21,15 @@ public class FlowAnswerService {
 
     private static final int MAX_STAGES = 8;
     private static final int MIN_STAGES = 2;
-    private static final int PLAN_LIST_CHARS = 16_000;
-    private static final int SUMMARY_CHARS = 90;
+    private static final int PLAN_LIST_CHARS = 11_000;
+    private static final int SUMMARY_CHARS = 70;
     private static final int CHUNK_CHARS = 600;
     private static final int MAX_EXCERPTS_PER_STAGE = 7;
     private static final int PER_FILE = 2;
     private static final long STAGE_PAUSE_MS = 15_000; // keeps us under the free tier's tokens-per-minute limit
     private static final String NOT_COVERED = "Not covered by the retrieved code.";
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(FlowAnswerService.class);
+    private volatile String lastFailure = "";
 
     // Questions about a whole flow or the architecture, not about one piece of code.
     private static final Pattern FLOW = Pattern.compile(String.join("|",
@@ -42,7 +44,7 @@ public class FlowAnswerService {
     private static final String PLAN_SYSTEM = """
             You plan how to explain a flow or the architecture of a software project, step by step.
             You are given the user's question, an overview of the project, and a list of files with one-line descriptions.
-            Choose 5 to 8 stages in the order the flow happens. For a question like "from login to live auction", go from login all the way to the live auction, and cover every role involved (for example the person who creates the auction and the person who bids).
+            Choose 5 to 8 stages in the order the flow happens. Cover the whole lifecycle across EVERY role involved, from the first action anyone must take until the end state named in the question. For example, if one user must prepare or approve something before another user can act, include those stages too. Include a stage for any scheduled or background process that changes state.
             For each stage output exactly one line in this format:
             STAGE | short title | short search query | file path 1; file path 2; file path 3
             Rules:
@@ -80,6 +82,18 @@ public class FlowAnswerService {
 
     public static boolean isFlowQuestion(String question) {
         return FLOW.matcher(question).find();
+    }
+
+    // True when the project has enough file descriptions to plan a walk-through.
+    public boolean canPlan(String repo) {
+        Integer n = jdbc.queryForObject(
+                "SELECT count(*) FROM file_summaries WHERE repo = ? AND source = 'ai'", Integer.class, repo);
+        return n != null && n >= 5;
+    }
+
+    // Why the last walk-through could not be built, for debugging.
+    public String lastFailure() {
+        return lastFailure;
     }
 
     // Returns null when no plan can be made; the caller then uses the normal path.
@@ -121,14 +135,24 @@ public class FlowAnswerService {
                 .append("\n\nFiles:\n");
         lines.forEach(planPrompt::append);
 
-        String planRaw = ask(PLAN_SYSTEM, planPrompt.toString(), null);
-        if (planRaw == null) {
-            return null;
+        List<Stage> stages = List.of();
+        String planRaw = null;
+        for (int attempt = 1; attempt <= 3 && stages.size() < MIN_STAGES; attempt++) {
+            planRaw = ask(PLAN_SYSTEM, planPrompt.toString(), null);
+            stages = planRaw == null ? List.of() : parsePlan(planRaw, known);
+            if (stages.size() < MIN_STAGES) {
+                lastFailure = "Plan attempt " + attempt + " gave " + stages.size() + " usable stages. Raw reply: "
+                        + (planRaw == null ? "(no reply)" : planRaw.substring(0, Math.min(planRaw.length(), 1500)));
+                LOG.warn(lastFailure);
+                if (attempt < 3) {
+                    Thread.sleep(10_000);
+                }
+            }
         }
-        List<Stage> stages = parsePlan(planRaw, known);
         if (stages.size() < MIN_STAGES) {
             return null;
         }
+        lastFailure = "";
 
         // 2. Retrieve and write each stage.
         Map<Long, Hit> allHits = new LinkedHashMap<>();
@@ -264,8 +288,9 @@ public class FlowAnswerService {
                     spec = spec.options(ChatOptions.builder().model(modelName));
                 }
                 String raw = spec.messages(new UserMessage(prompt)).call().content();
-                return raw == null ? null : normalize(raw);
+                return (raw == null || raw.isBlank()) ? null : normalize(raw);
             } catch (Exception e) {
+                LOG.warn("Flow AI call failed (attempt {}): {}", attempt, e.toString());
                 if (String.valueOf(e.getMessage()).contains("429") && attempt < 3) {
                     Thread.sleep(30_000L * attempt);
                     continue;

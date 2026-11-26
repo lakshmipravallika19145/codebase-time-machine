@@ -70,11 +70,20 @@ public class FullAnswerService {
 
     public Map<String, Object> answer(String repo, String question) {
         // Questions about a whole flow need several searches, not one.
-        if (FlowAnswerService.isFlowQuestion(question)) {
+        if (FlowAnswerService.isFlowQuestion(question) && flow.canPlan(repo)) {
             Map<String, Object> walk = flow.answer(repo, question);
             if (walk != null) {
                 return walk;
             }
+            return Map.of(
+                    "answer", "The step-by-step walk-through could not be built right now (the AI service may be busy or rate-limited). Please try again in a minute.",
+                    "codeCitations", List.of(),
+                    "commitCitations", List.of(),
+                    "rejectedCitations", 0,
+                    "sources", List.of(),
+                    "coverage", "No walk-through was produced, so nothing here is based on retrieved code.",
+                    "kind", "flow-failed",
+                    "debugRaw", flow.lastFailure());
         }
         // Questions about the whole project cannot be answered from a few retrieved excerpts.
         if (ProjectMapService.isGlobalQuestion(question)) {
