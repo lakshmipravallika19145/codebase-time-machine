@@ -104,7 +104,7 @@ public class HistorySearchService {
                 + "c.additions, c.deletions, ts_rank_cd(c.tsv, q) AS score "
                 + "FROM commit_chunks c, to_tsquery('english', ?) q "
                 + "WHERE c.repo = ? AND c.tsv @@ q" + where
-                + " ORDER BY score DESC LIMIT ?", MAPPER, args.toArray());
+                + " ORDER BY score DESC, c.id LIMIT ?", MAPPER, args.toArray());
     }
 
     public List<CommitHit> hybrid(String repo, String question, Filters f, int k) {

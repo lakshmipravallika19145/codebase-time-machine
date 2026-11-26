@@ -55,7 +55,7 @@ public class SearchService {
                         + "ts_rank_cd(c.tsv, q) AS score "
                         + "FROM code_chunks c, to_tsquery('english', ?) q "
                         + "WHERE c.repo = ? AND c.tsv @@ q "
-                        + "ORDER BY score DESC LIMIT ?",
+                        + "ORDER BY score DESC, c.id LIMIT ?",
                 HIT_MAPPER, tsQuery, repo, k);
     }
 
